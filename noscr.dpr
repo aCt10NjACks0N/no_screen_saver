@@ -6,6 +6,7 @@ uses
   frmmain in 'frmmain.pas' {FormNoScreenSaver};
 
 {$R *.res}
+{$R noscr_icons.res} // PAUSEDICON; regenerate with icons\ico_to_res.ps1
 
 begin
   Application.Initialize;

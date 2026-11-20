@@ -4,21 +4,39 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants, System.Classes, Vcl.Graphics,
-  Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Menus, util;
+  Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Menus, Vcl.StdCtrls, util;
 
 type
   TFormNoScreenSaver = class(TForm)
     TrayIcon: TTrayIcon;
     PopupMenu: TPopupMenu;
     MenuItemQuit: TMenuItem;
+    Panel1: TPanel;
+    Panel2: TPanel;
+    MemoMessages: TMemo;
+    ButtonHide: TButton;
+    ButtonQuit: TButton;
+    MenuItemShowMgs: TMenuItem;
+    MenuItemPause: TMenuItem;
+    MenuItemSep: TMenuItem;
+    TimerIdleCheck: TTimer;
     procedure FormCreate(Sender: TObject);
+    procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure MenuItemQuitClick(Sender: TObject);
+    procedure MenuItemShowMgsClick(Sender: TObject);
+    procedure MenuItemPauseClick(Sender: TObject);
+    procedure ButtonHideClick(Sender: TObject);
+    procedure TimerIdleCheckTimer(Sender: TObject);
   private
-    { Private declarations }
     FBlocker: IInterface;
-    procedure AppMessage(var Msg: TMsg; var handled: Boolean);
-  public
-    { Public declarations }
+    FPaused: Boolean;
+    FQuitting: Boolean;
+    procedure StartKeepAwake;
+    procedure StopKeepAwake;
+    procedure SetPaused(Value: Boolean);
+    procedure UpdateTrayIcon;
+    procedure Log(const Msg: string);
+    procedure WMQueryEndSession(var Msg: TWMQueryEndSession); message WM_QUERYENDSESSION;
   end;
 
 var
@@ -28,44 +46,135 @@ implementation
 
 {$R *.dfm}
 
-function SetPowerRequest(const _Reason: WideString; _RequestType: TPowerRequestType): IInterface;
+const
+  // teams marks you away after 5 minutes without input; nudge well before that.
+  IdleThresholdSecs = 240;
+  PowerRequestReason = 'No Screensaver is keeping the display on';
+
+function LoadSmallIcon(const ResName: string): HICON;
 begin
-  Result := TPowerRequestHandler.Create(_Reason, _RequestType);
+  Result := LoadImage(HInstance, PChar(ResName), IMAGE_ICON,
+    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
 end;
 
-function BlockScreenSaver(const _Reason: WideString): IInterface;
+procedure TFormNoScreenSaver.Log(const Msg: string);
 begin
-  Result := SetPowerRequest(_Reason, PowerRequestDisplayRequired);
+  MemoMessages.Lines.Add(FormatDateTime('yyyy-mm-dd hh:nn:ss AM/PM', Now) + ' - ' + Msg);
 end;
 
-procedure TFormNoScreenSaver.AppMessage(var Msg: TMsg; var handled: Boolean);
+procedure TFormNoScreenSaver.StartKeepAwake;
 begin
-  if (Msg.Message = WM_SYSCOMMAND) and (Msg.wParam = SC_SCREENSAVE) then
-    handled := True;
+  // windows 11
+  SetThreadExecutionState(ES_CONTINUOUS or ES_SYSTEM_REQUIRED or ES_DISPLAY_REQUIRED);
+
+  // windows 10 - shows up in "powercfg /requests"
+  try
+    FBlocker := TPowerRequestHandler.Create(PowerRequestReason,
+      [PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerRequestExecutionRequired]);
+  except
+    on E: Exception do
+      Log('Power request failed: ' + E.Message);
+  end;
+
+  // keeps teams from showing you as away
+  TimerIdleCheck.Enabled := True;
+end;
+
+procedure TFormNoScreenSaver.StopKeepAwake;
+begin
+  TimerIdleCheck.Enabled := False;
+  FBlocker := nil; // releases the power request
+  SetThreadExecutionState(ES_CONTINUOUS);
+end;
+
+procedure TFormNoScreenSaver.SetPaused(Value: Boolean);
+begin
+  FPaused := Value;
+  if FPaused then
+  begin
+    StopKeepAwake;
+    Log('Paused - screensaver, sleep and teams idle behave normally');
+  end
+  else
+  begin
+    StartKeepAwake;
+    Log('Running - keeping the display awake and Teams active');
+  end;
+  MenuItemPause.Checked := FPaused;
+  UpdateTrayIcon;
+end;
+
+procedure TFormNoScreenSaver.UpdateTrayIcon;
+const
+  IconNames: array [Boolean] of string = ('MAINICON', 'PAUSEDICON');
+  Hints: array [Boolean] of string = ('No Screensaver - active', 'No Screensaver - paused');
+var
+  IconHandle: HICON;
+begin
+  IconHandle := LoadSmallIcon(IconNames[FPaused]);
+  if IconHandle <> 0 then
+    TrayIcon.Icon.Handle := IconHandle; // TIcon takes ownership and frees the previous one
+  TrayIcon.Hint := Hints[FPaused];
 end;
 
 procedure TFormNoScreenSaver.FormCreate(Sender: TObject);
-var
-ExecuteResult: Int64;
 begin
-  Application.OnMessage := AppMessage;
+  Height := 0;
+  Width := 0;
+  Self.Hide;
+  WindowState := wsMinimized;
+  ShowWindow(Application.Handle, SW_HIDE);
+  TrayIcon.Visible := True;
+  SetPaused(False);
+end;
+
+procedure TFormNoScreenSaver.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  // The title-bar X hides to the tray like the Hide button; only Quit or Windows shutting down exits
+  CanClose := FQuitting;
+  if not CanClose then
+    ButtonHideClick(Sender);
+end;
+
+procedure TFormNoScreenSaver.WMQueryEndSession(var Msg: TWMQueryEndSession);
+begin
+  FQuitting := True; // never block shutdown/logoff
+  inherited; //by calling inherited it should answer yes to any shutdown/restart message, if not add Msg.Result := 1
+end;
+
+procedure TFormNoScreenSaver.ButtonHideClick(Sender: TObject);
+begin
   Height := 0;
   Width := 0;
   Self.Hide;
   WindowState := wsMinimized;
   TrayIcon.Visible := True;
+end;
 
-  ShowWindow(Application.Handle, SW_Hide);
-//  FBlocker := BlockScreenSaver('none');
+procedure TFormNoScreenSaver.MenuItemShowMgsClick(Sender: TObject);
+begin
+  Height := 300;
+  Width := 650;
+  Self.Show;
+  WindowState := wsNormal;
+end;
 
-  ExecuteResult := SetThreadExecutionState(ES_CONTINUOUS or ES_SYSTEM_REQUIRED or ES_DISPLAY_REQUIRED);
+procedure TFormNoScreenSaver.MenuItemPauseClick(Sender: TObject);
+begin
+  SetPaused(not FPaused);
 end;
 
 procedure TFormNoScreenSaver.MenuItemQuitClick(Sender: TObject);
 begin
-  SetThreadExecutionState(ES_CONTINUOUS);
-  FBlocker := nil;
+  FQuitting := True;
+  StopKeepAwake;
   Close;
+end;
+
+procedure TFormNoScreenSaver.TimerIdleCheckTimer(Sender: TObject);
+begin
+  if IdleTime >= IdleThresholdSecs then
+    SendKeepAliveKey;
 end;
 
 end.
