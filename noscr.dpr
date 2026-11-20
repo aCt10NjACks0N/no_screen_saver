@@ -10,7 +10,8 @@ uses
 
 begin
   Application.Initialize;
-  Application.MainFormOnTaskbar := True;
+  Application.MainFormOnTaskbar := False;
+  Application.ShowMainForm := False; 
   Application.CreateForm(TFormNoScreenSaver, FormNoScreenSaver);
   ShowWindow(Application.Handle, SW_HIDE);
   Application.Run;
