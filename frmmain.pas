@@ -31,6 +31,7 @@ type
     FBlocker: IInterface;
     FPaused: Boolean;
     FQuitting: Boolean;
+    FRunningElevated: Boolean;
     procedure StartKeepAwake;
     procedure StopKeepAwake;
     procedure SetPaused(Value: Boolean);
@@ -125,6 +126,7 @@ begin
   WindowState := wsMinimized;
   ShowWindow(Application.Handle, SW_HIDE);
   TrayIcon.Visible := True;
+  FRunningElevated := IsElevated;
   SetPaused(False);
 end;
 
@@ -172,9 +174,25 @@ begin
 end;
 
 procedure TFormNoScreenSaver.TimerIdleCheckTimer(Sender: TObject);
+var
+  ExeName: string;
 begin
-  if IdleTime >= IdleThresholdSecs then
-    SendKeepAliveKey;
+  if IdleTime < IdleThresholdSecs then
+    Exit;
+
+  // Windows drops simulated keys aimed at an elevated window (e.g. MMC consoles such as
+  // Active Directory Users and Computers) unless we're elevated too, so Teams would go Away.
+  // Bring the taskbar to the front first so the key lands on an ordinary window.
+  if not FRunningElevated and ForegroundIsElevated(ExeName) then
+  begin
+    if ActivateTaskbar then
+      Log('Moved focus from elevated ' + ExeName + ' to the taskbar so the keep-alive key counts')
+    else
+      Log('Could not move focus away from elevated ' + ExeName + ' - Teams may show Away');
+  end;
+
+  if not SendKeepAliveKey then
+    Log('Keep-alive key failed: ' + SysErrorMessage(GetLastError));
 end;
 
 end.
